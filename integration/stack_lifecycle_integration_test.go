@@ -575,23 +575,7 @@ func TestSetupNonInteractiveManagedLifecycleSmoke(t *testing.T) {
 		t.Fatalf("expected 4 stack containers, got %d", len(containers))
 	}
 
-	servicesOutput, err := runStackctl(binaryPath, env, "services", "--json")
-	if err != nil {
-		t.Fatalf("services --json returned error: %v\n%s", err, servicesOutput)
-	}
-	var services []runtimeServiceJSON
-	if err := json.Unmarshal([]byte(servicesOutput), &services); err != nil {
-		t.Fatalf("parse services json: %v\n%s", err, servicesOutput)
-	}
-	servicesByName := make(map[string]runtimeServiceJSON, len(services))
-	for _, service := range services {
-		servicesByName[service.Name] = service
-	}
-	for _, serviceName := range []string{"postgres", "redis", "nats", "pgadmin"} {
-		if servicesByName[serviceName].Status != "running" {
-			t.Fatalf("expected %s to be running, got %+v", serviceName, servicesByName[serviceName])
-		}
-	}
+	requireServicesEventuallyRunning(t, binaryPath, env, []string{"postgres", "redis", "nats", "pgadmin"})
 
 	healthOutput, err := runStackctl(binaryPath, env, "health")
 	if err != nil {
@@ -729,23 +713,7 @@ func TestManagedStackLifecycleSmokeFromLegacyConfig(t *testing.T) {
 		t.Fatalf("unexpected start output:\n%s", startOutput)
 	}
 
-	servicesOutput, err := runStackctl(binaryPath, env, "services", "--json")
-	if err != nil {
-		t.Fatalf("services --json returned error: %v\n%s", err, servicesOutput)
-	}
-	var services []runtimeServiceJSON
-	if err := json.Unmarshal([]byte(servicesOutput), &services); err != nil {
-		t.Fatalf("parse services json: %v\n%s", err, servicesOutput)
-	}
-	servicesByName := make(map[string]runtimeServiceJSON, len(services))
-	for _, service := range services {
-		servicesByName[service.Name] = service
-	}
-	for _, serviceName := range []string{"postgres", "redis", "nats", "pgadmin"} {
-		if servicesByName[serviceName].Status != "running" {
-			t.Fatalf("expected %s to be running, got %+v", serviceName, servicesByName[serviceName])
-		}
-	}
+	requireServicesEventuallyRunning(t, binaryPath, env, []string{"postgres", "redis", "nats", "pgadmin"})
 
 	logsOutput, err := runStackctl(binaryPath, env, "logs", "-s", "postgres", "-n", "5")
 	if err != nil {
@@ -1779,6 +1747,39 @@ func runCommand(name string, args ...string) (string, error) {
 	}
 
 	return string(output), err
+}
+
+func requireServicesEventuallyRunning(t *testing.T, binaryPath string, env []string, serviceNames []string) {
+	t.Helper()
+
+	assertEventuallyCommand(t, 45*time.Second, func() error {
+		servicesOutput, err := runStackctl(binaryPath, env, "services", "--json")
+		if err != nil {
+			return fmt.Errorf("services --json returned error: %w\n%s", err, servicesOutput)
+		}
+
+		var services []runtimeServiceJSON
+		if err := json.Unmarshal([]byte(servicesOutput), &services); err != nil {
+			return fmt.Errorf("parse services json: %w\n%s", err, servicesOutput)
+		}
+
+		nextServicesByName := make(map[string]runtimeServiceJSON, len(services))
+		for _, service := range services {
+			nextServicesByName[service.Name] = service
+		}
+
+		for _, serviceName := range serviceNames {
+			service, ok := nextServicesByName[serviceName]
+			if !ok {
+				return fmt.Errorf("expected %s service to be present, got %+v", serviceName, nextServicesByName)
+			}
+			if service.Status != "running" {
+				return fmt.Errorf("expected %s to be running, got %+v", serviceName, service)
+			}
+		}
+
+		return nil
+	})
 }
 
 func assertEventuallyCommand(t *testing.T, timeout time.Duration, fn func() error) {
